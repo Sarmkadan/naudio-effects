@@ -10,13 +10,14 @@ namespace NAudioEffects
     {
         private readonly EnvelopeFollower _envelopeFollower;
         private readonly int _sampleRate;
+        private readonly int _channels;
         private float _thresholdDb = -30.0f;
         private float _attackMs = 5.0f;
         private float _releaseMs = 50.0f;
         private float _holdMs = 50.0f;
         private float _currentGain = 1.0f;
         private float _targetGain = 1.0f;
-        private int _holdCounter = 0;
+        private long _holdCounter = 0;
 
         /// <summary>
         /// Gets or sets the threshold in decibels. The value must not be <see cref="float.NaN"/>.
@@ -93,6 +94,7 @@ namespace NAudioEffects
         public NoiseGateSampleProvider(ISampleProvider source) : base(source)
         {
             _sampleRate = source.WaveFormat.SampleRate;
+            _channels = source.WaveFormat.Channels;
             if (_sampleRate <= 0)
             {
                 throw new ArgumentException("Source sample rate must be greater than zero.", nameof(source));
@@ -112,54 +114,72 @@ namespace NAudioEffects
             // Re-apply envelope timing every block so that changes to AttackMs/ReleaseMs/HoldMs
             // made after construction actually take effect.
             _envelopeFollower.SetParameters(AttackMs, ReleaseMs, _sampleRate);
-            _envelopeFollower.Process(buffer, offset, count);
 
-            float envelope = _envelopeFollower.Envelope;
             float thresholdLinear = DbConversion.DbToLinear(ThresholdDb);
+            long holdSamples = CalculateHoldSamples(HoldMs, _sampleRate);
+            float attackCoeff = CalculateCoefficient(AttackMs, _sampleRate);
+            float releaseCoeff = CalculateCoefficient(ReleaseMs, _sampleRate);
 
-            // Check if we should open or close the gate
-            bool aboveThreshold = envelope > thresholdLinear;
-
-            if (aboveThreshold)
+            // Gain is computed per frame and linked across channels: the envelope follows the
+            // loudest channel of each frame, so all channels receive the same gain.
+            for (int frameStart = 0; frameStart < count; frameStart += _channels)
             {
-                _holdCounter = 0;
-                _targetGain = 1.0f;
-            }
-            else
-            {
-                _holdCounter++;
+                int frameEnd = Math.Min(frameStart + _channels, count);
 
-                // Check if we're still in hold time
-                if (_holdCounter * 1000.0f / _sampleRate < HoldMs)
+                float peak = 0f;
+                for (int i = frameStart; i < frameEnd; i++)
                 {
+                    peak = Math.Max(peak, Math.Abs(buffer[offset + i]));
+                }
+
+                float envelope = _envelopeFollower.ProcessSample(peak);
+
+                // Check if we should open or close the gate
+                if (envelope > thresholdLinear)
+                {
+                    _holdCounter = 0;
                     _targetGain = 1.0f;
                 }
                 else
                 {
-                    _targetGain = 0.0f;
+                    // Count quiet samples until the hold time is used up; the counter saturates just past holdSamples
+                    if (_holdCounter <= holdSamples)
+                    {
+                        _holdCounter++;
+                    }
+
+                    _targetGain = _holdCounter <= holdSamples ? 1.0f : 0.0f;
+                }
+
+                // Smooth gain transition
+                if (_targetGain > _currentGain)
+                {
+                    // Opening the gate - use attack
+                    _currentGain = _targetGain - (_targetGain - _currentGain) * attackCoeff;
+                }
+                else
+                {
+                    // Closing the gate - use release
+                    _currentGain = _targetGain + (_currentGain - _targetGain) * releaseCoeff;
+                }
+
+                for (int i = frameStart; i < frameEnd; i++)
+                {
+                    buffer[offset + i] *= _currentGain;
                 }
             }
+        }
 
-            // Smooth gain transition
-            float attackCoeff = CalculateCoefficient(AttackMs, _sampleRate);
-            float releaseCoeff = CalculateCoefficient(ReleaseMs, _sampleRate);
-
-            if (_targetGain > _currentGain)
-            {
-                // Opening the gate - use attack
-                _currentGain = _targetGain - (_targetGain - _currentGain) * attackCoeff;
-            }
-            else
-            {
-                // Closing the gate - use release
-                _currentGain = _targetGain + (_currentGain - _targetGain) * releaseCoeff;
-            }
-
-            // Apply gain to samples
-            for (int i = 0; i < count; i++)
-            {
-                buffer[offset + i] *= _currentGain;
-            }
+        /// <summary>
+        /// Converts the hold time to a number of sample periods (frames) at the given sample rate.
+        /// </summary>
+        /// <param name="holdMs">The hold time in milliseconds (ms).</param>
+        /// <param name="sampleRate">The sample rate in hertz (Hz).</param>
+        /// <returns>The hold time in sample periods, rounded to the nearest whole sample.</returns>
+        private static long CalculateHoldSamples(float holdMs, int sampleRate)
+        {
+            double holdSamples = Math.Round(holdMs * (double)sampleRate / 1000.0);
+            return holdSamples >= long.MaxValue ? long.MaxValue : (long)holdSamples;
         }
 
         private static float CalculateCoefficient(float timeMs, int sampleRate)

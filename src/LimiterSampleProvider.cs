@@ -10,6 +10,7 @@ namespace NAudioEffects
     {
         private readonly EnvelopeFollower _envelopeFollower;
         private readonly int _sampleRate;
+        private readonly int _channels;
 
         /// <summary>
         /// Initializes a new instance of the LimiterSampleProvider class.
@@ -19,6 +20,7 @@ namespace NAudioEffects
             : base(source)
         {
             _sampleRate = source.WaveFormat.SampleRate;
+            _channels = source.WaveFormat.Channels;
             _envelopeFollower = new EnvelopeFollower(AttackMs, ReleaseMs, _sampleRate);
         }
 
@@ -57,20 +59,34 @@ namespace NAudioEffects
             // Re-apply envelope timing every block so that changes to AttackMs/ReleaseMs
             // made after construction actually take effect.
             _envelopeFollower.SetParameters(AttackMs, ReleaseMs, _sampleRate);
-            _envelopeFollower.Process(buffer, offset, count);
 
-            float envelope = _envelopeFollower.Envelope;
-            float envelopeDb = DbConversion.LinearToDb(envelope);
+            float gainReductionDb = 0f;
 
-            float gainReductionDb = Math.Max(0, envelopeDb - CeilingDb);
+            // Gain is computed per frame and linked across channels: the envelope follows the
+            // loudest channel of each frame, so all channels receive the same gain.
+            for (int frameStart = 0; frameStart < count; frameStart += _channels)
+            {
+                int frameEnd = Math.Min(frameStart + _channels, count);
+
+                float peak = 0f;
+                for (int i = frameStart; i < frameEnd; i++)
+                {
+                    peak = Math.Max(peak, Math.Abs(buffer[offset + i]));
+                }
+
+                float envelope = _envelopeFollower.ProcessSample(peak);
+                float envelopeDb = DbConversion.LinearToDb(envelope);
+
+                gainReductionDb = Math.Max(0, envelopeDb - CeilingDb);
+                float gain = DbConversion.DbToLinear(-gainReductionDb);
+
+                for (int i = frameStart; i < frameEnd; i++)
+                {
+                    buffer[offset + i] *= gain;
+                }
+            }
 
             CurrentGainReductionDb = gainReductionDb;
-            float gain = DbConversion.DbToLinear(-gainReductionDb);
-
-            for (int i = 0; i < count; i++)
-            {
-                buffer[offset + i] *= gain;
-            }
         }
 
         /// <summary>

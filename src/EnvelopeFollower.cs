@@ -64,24 +64,37 @@ public class EnvelopeFollower
     {
         for (int i = 0; i < count; i++)
         {
-            float sample = Math.Abs(buffer[offset + i]);
-
-            // Update envelope based on sample magnitude
-            if (sample > _envelope)
-            {
-                _envelope = _attackCoefficient * _envelope + (1f - _attackCoefficient) * sample;
-            }
-            else
-            {
-                _envelope = _releaseCoefficient * _envelope + (1f - _releaseCoefficient) * sample;
-            }
-
-            // Release decays toward zero forever on silence; flush the tail so it never goes subnormal
-            if (MathF.Abs(_envelope) < DenormalThreshold)
-            {
-                _envelope = 0f;
-            }
+            ProcessSample(buffer[offset + i]);
         }
+    }
+
+    /// <summary>
+    /// Advances the envelope by a single sample and returns the updated value.
+    /// Use this for per-sample gain computation, for example when several channels must share one envelope.
+    /// </summary>
+    /// <param name="sample">The input sample; its absolute value is tracked.</param>
+    /// <returns>The updated envelope as a linear amplitude in the range 0 to 1.</returns>
+    public float ProcessSample(float sample)
+    {
+        float magnitude = Math.Abs(sample);
+
+        // Update envelope based on sample magnitude
+        if (magnitude > _envelope)
+        {
+            _envelope = _attackCoefficient * _envelope + (1f - _attackCoefficient) * magnitude;
+        }
+        else
+        {
+            _envelope = _releaseCoefficient * _envelope + (1f - _releaseCoefficient) * magnitude;
+        }
+
+        // Release decays toward zero forever on silence; flush the tail so it never goes subnormal
+        if (MathF.Abs(_envelope) < DenormalThreshold)
+        {
+            _envelope = 0f;
+        }
+
+        return _envelope;
     }
 
     /// <summary>

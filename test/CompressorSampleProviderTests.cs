@@ -414,5 +414,67 @@ namespace NAudioEffects.Tests
             // The gain reduction should still be significant due to slow release
             Assert.True(gainReductionAtEndOfLoud < -5f, $"Gain reduction at end of loud section: {gainReductionAtEndOfLoud:F2} dB");
         }
+
+        /// <summary>
+        /// Reads an entire source through the effect using fixed-size read requests.
+        /// </summary>
+        private static float[] ReadAllInBlocks(ISampleProvider effect, int totalSamples, int blockSize)
+        {
+            var output = new float[totalSamples];
+            int position = 0;
+            var block = new float[blockSize];
+            while (position < totalSamples)
+            {
+                int read = effect.Read(block, 0, Math.Min(blockSize, totalSamples - position));
+                if (read == 0)
+                {
+                    break;
+                }
+                Array.Copy(block, 0, output, position, read);
+                position += read;
+            }
+            return output[..position];
+        }
+
+        [Fact]
+        public void Read_WithDifferentBlockSizes_ProducesSameOutput()
+        {
+            float[] mono = GenerateAlternatingSignal(
+                EffectSampleProviderBase.DbToLinear(-30f),
+                EffectSampleProviderBase.DbToLinear(-3f),
+                sectionDurationMs: 50,
+                numCycles: 4);
+
+            // Stereo with a different level per channel, so frame-linked gain is exercised
+            var stereo = new float[mono.Length * 2];
+            for (int i = 0; i < mono.Length; i++)
+            {
+                stereo[2 * i] = mono[i];
+                stereo[(2 * i) + 1] = mono[i] * 0.25f;
+            }
+
+            CompressorSampleProvider CreateCompressor() => new(new BufferSampleProvider(stereo, SampleRate, 2))
+            {
+                ThresholdDb = -20f,
+                Ratio = 4f,
+                AttackMs = 10f,
+                ReleaseMs = 100f,
+                KneeDb = 6f,
+                MakeupGainDb = 0f
+            };
+
+            float[] small = ReadAllInBlocks(CreateCompressor(), stereo.Length, 64);
+            float[] large = ReadAllInBlocks(CreateCompressor(), stereo.Length, 4096);
+
+            Assert.Equal(stereo.Length, small.Length);
+            Assert.Equal(stereo.Length, large.Length);
+            for (int i = 0; i < small.Length; i++)
+            {
+                Assert.Equal(small[i], large[i], 6);
+            }
+
+            // Guard against a pass-through: overall level must actually be reduced
+            Assert.True(ComputeRmsDb(small) < ComputeRmsDb(stereo));
+        }
     }
 }

@@ -12,6 +12,7 @@ namespace NAudioEffects
     {
         private readonly EnvelopeFollower _envelopeFollower;
         private readonly int _sampleRate;
+        private readonly int _channels;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="CompressorSampleProvider"/> class.
@@ -21,6 +22,7 @@ namespace NAudioEffects
             : base(source)
         {
             _sampleRate = source.WaveFormat.SampleRate;
+            _channels = source.WaveFormat.Channels;
             _envelopeFollower = new EnvelopeFollower(AttackMs, ReleaseMs, _sampleRate);
         }
 
@@ -79,43 +81,69 @@ namespace NAudioEffects
             // Re-apply envelope timing every block so that changes to AttackMs/ReleaseMs
             // made after construction actually take effect.
             _envelopeFollower.SetParameters(AttackMs, ReleaseMs, _sampleRate);
-            _envelopeFollower.Process(buffer, offset, count);
-
-            float envelope = _envelopeFollower.Envelope;
-            float envelopeDb = DbConversion.LinearToDb(envelope);
 
             float threshold = ThresholdDb;
             float knee = Math.Max(KneeDb, 0f);
             float ratio = Math.Max(Ratio, 1f);
             float makeupGainLinear = DbConversion.DbToLinear(MakeupGainDb);
 
-            float overshoot = envelopeDb - threshold;
-            float gainReductionDb;
-            if (knee <= 0f)
+            float gainReductionDb = 0f;
+
+            // Gain is computed per frame and linked across channels: the envelope follows the
+            // loudest channel of each frame, so all channels receive the same gain.
+            for (int frameStart = 0; frameStart < count; frameStart += _channels)
             {
-                gainReductionDb = overshoot > 0f ? (1f / ratio - 1f) * overshoot : 0f;
-            }
-            else if (2f * overshoot < -knee)
-            {
-                gainReductionDb = 0f;
-            }
-            else if (2f * Math.Abs(overshoot) <= knee)
-            {
-                float x = overshoot + (knee / 2f);
-                gainReductionDb = (1f / ratio - 1f) * (x * x) / (2f * knee);
-            }
-            else
-            {
-                gainReductionDb = (1f / ratio - 1f) * overshoot;
+                int frameEnd = Math.Min(frameStart + _channels, count);
+
+                float peak = 0f;
+                for (int i = frameStart; i < frameEnd; i++)
+                {
+                    peak = Math.Max(peak, Math.Abs(buffer[offset + i]));
+                }
+
+                float envelope = _envelopeFollower.ProcessSample(peak);
+                float envelopeDb = DbConversion.LinearToDb(envelope);
+
+                gainReductionDb = ComputeGainReductionDb(envelopeDb, threshold, knee, ratio);
+                float gain = DbConversion.DbToLinear(gainReductionDb) * makeupGainLinear;
+
+                for (int i = frameStart; i < frameEnd; i++)
+                {
+                    buffer[offset + i] *= gain;
+                }
             }
 
             CurrentGainReductionDb = gainReductionDb;
-            float gain = DbConversion.DbToLinear(gainReductionDb) * makeupGainLinear;
+        }
 
-            for (int i = 0; i < count; i++)
+        /// <summary>
+        /// Computes the static compression curve gain reduction for one envelope level.
+        /// </summary>
+        /// <param name="envelopeDb">The envelope level in decibels (dBFS).</param>
+        /// <param name="threshold">The threshold in decibels (dBFS).</param>
+        /// <param name="knee">The soft-knee width in decibels; zero or less gives a hard knee.</param>
+        /// <param name="ratio">The compression ratio, at least 1.</param>
+        /// <returns>The gain change in decibels; zero or negative.</returns>
+        private static float ComputeGainReductionDb(float envelopeDb, float threshold, float knee, float ratio)
+        {
+            float overshoot = envelopeDb - threshold;
+            if (knee <= 0f)
             {
-                buffer[offset + i] *= gain;
+                return overshoot > 0f ? (1f / ratio - 1f) * overshoot : 0f;
             }
+
+            if (2f * overshoot < -knee)
+            {
+                return 0f;
+            }
+
+            if (2f * Math.Abs(overshoot) <= knee)
+            {
+                float x = overshoot + (knee / 2f);
+                return (1f / ratio - 1f) * (x * x) / (2f * knee);
+            }
+
+            return (1f / ratio - 1f) * overshoot;
         }
     }
 }
