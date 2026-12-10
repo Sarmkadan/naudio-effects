@@ -41,7 +41,8 @@ namespace NAudioEffects
     public class BitCrusherSampleProvider : EffectSampleProviderBase
     {
         private readonly float _sampleRate;
-        private int _holdCounter;
+        private readonly int[] _holdCounters;
+        private readonly float[] _heldSamples;
         private int _holdPeriod;
 
         // Backing fields
@@ -117,16 +118,18 @@ namespace NAudioEffects
             _holdFactor = DefaultHoldFactor;
 
             _sampleRate = source.WaveFormat.SampleRate;
+            _holdCounters = new int[source.WaveFormat.Channels];
+            _heldSamples = new float[source.WaveFormat.Channels];
             UpdateHoldPeriod();
         }
 
         /// <summary>
-        /// Updates the hold period based on current HoldFactor.
+        /// Updates the hold period based on current HoldFactor and restarts the hold cycle on every channel.
         /// </summary>
         private void UpdateHoldPeriod()
         {
             _holdPeriod = Math.Max(1, HoldFactor);
-            _holdCounter = 0;
+            Array.Clear(_holdCounters, 0, _holdCounters.Length);
         }
 
         /// <summary>
@@ -174,39 +177,27 @@ namespace NAudioEffects
 
             int channels = WaveFormat.Channels;
             float wetMix = Math.Clamp(Mix, 0.0f, 1.0f);
-            float dryMix = 1.0f - wetMix;
+            int bitDepth = BitDepth;
+            int frames = samplesRead / channels;
 
-            // Process each channel separately
-            for (int ch = 0; ch < channels; ch++)
+            // Walk frame by frame so that each channel's samples are visited at its own interleaved index.
+            for (int f = 0; f < frames; f++)
             {
-                ProcessChannel(buffer, offset, samplesRead, ch, wetMix, dryMix);
-            }
-        }
-
-        private void ProcessChannel(float[] buffer, int offset, int samplesRead, int channelIndex, float wetMix, float dryMix)
-        {
-            // Process samples
-            for (int s = 0; s < samplesRead; s++)
-            {
-                int sampleIndex = offset + s;
-                float inputSample = buffer[sampleIndex + channelIndex];
-
-                // Apply sample rate decimation (hold factor)
-                _holdCounter++;
-                if (_holdCounter >= _holdPeriod)
+                int frameStart = offset + (f * channels);
+                for (int ch = 0; ch < channels; ch++)
                 {
-                    _holdCounter = 0;
+                    int index = frameStart + ch;
+                    float inputSample = buffer[index];
 
-                    // Apply bit depth reduction
-                    float crushedSample = ApplyBitCrushing(inputSample, BitDepth);
+                    // Sample-rate decimation: crush only the first sample of each hold cycle and repeat it
+                    // for the remaining samples of that cycle on this channel.
+                    if (_holdCounters[ch] == 0)
+                    {
+                        _heldSamples[ch] = ApplyBitCrushing(inputSample, bitDepth);
+                    }
+                    _holdCounters[ch] = (_holdCounters[ch] + 1) % _holdPeriod;
 
-                    // Mix dry and wet signals
-                    buffer[sampleIndex + channelIndex] = MixWetDry(inputSample, crushedSample, wetMix);
-                }
-                else
-                {
-                    // Skip this sample (decimation)
-                    buffer[sampleIndex + channelIndex] = inputSample * dryMix;
+                    buffer[index] = MixWetDry(inputSample, _heldSamples[ch], wetMix);
                 }
             }
         }
@@ -216,13 +207,21 @@ namespace NAudioEffects
         /// </summary>
         /// <param name="sample">The input sample.</param>
         /// <param name="bitDepth">The bit depth to reduce to (1-32).</param>
-        /// <returns>The quantized sample.</returns>
+        /// <returns>The quantized sample. Depths above 24 return <paramref name="sample"/> unchanged, because the
+        /// quantization step is then at or below float32 resolution near full scale.</returns>
         private static float ApplyBitCrushing(float sample, int bitDepth)
         {
             // Handle 1 bit as a special case (two levels: -1 and 1)
             if (bitDepth == 1)
             {
                 return sample >= 0 ? 1f : -1f;
+            }
+
+            // At this depth the grid is at or below float32 precision, so quantization would only add rounding noise.
+            // This also avoids (float)Math.Pow(2, 31) - 1 losing its "- 1" at 32 bits.
+            if (bitDepth > 24)
+            {
+                return sample;
             }
 
             // Calculate the maximum value for the given bit depth
