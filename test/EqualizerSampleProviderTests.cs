@@ -184,9 +184,9 @@ public class EqualizerSampleProviderTests
         private readonly float[] _samples;
         private int _position;
 
-        public ArraySampleProvider(float[] samples, int sampleRate = 44100)
+        public ArraySampleProvider(float[] samples, int sampleRate = 44100, int channels = 1)
         {
-            WaveFormat = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, 1);
+            WaveFormat = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels);
             _samples = samples;
         }
 
@@ -383,6 +383,51 @@ public class EqualizerSampleProviderTests
         Assert.Throws<ArgumentOutOfRangeException>(() => rejected.UpdateBand(1, new EqualizerBand(1000f, 0f, -2f)));
 
         Assert.Equal(ReadAll(reference, 2048), ReadAll(rejected, 2048));
+    }
+
+    [Fact]
+    public void Read_WithStereoSineOnLeftAndSilenceOnRight_KeepsRightChannelSilentAfterBoost()
+    {
+        // Interleaved stereo: sine on the left channel, zeros on the right.
+        const int frames = 2048;
+        float[] sine = CreateSine(frames, 1000f);
+        float[] interleaved = new float[frames * 2];
+        for (int i = 0; i < frames; i++)
+        {
+            interleaved[i * 2] = sine[i];
+        }
+
+        var source = new ArraySampleProvider(interleaved, channels: 2);
+        var eq = new EqualizerSampleProvider(source, new[] { new EqualizerBand(1000f, 12f, 1.0f) });
+
+        float[] output = ReadAll(eq, interleaved.Length);
+
+        for (int i = 0; i < frames; i++)
+        {
+            Assert.Equal(0f, output[i * 2 + 1]);
+        }
+        // The left channel must actually be processed, otherwise the silence check proves nothing.
+        bool leftChanged = false;
+        for (int i = 0; i < frames; i++)
+        {
+            if (MathF.Abs(output[i * 2] - sine[i]) > 1e-3f)
+            {
+                leftChanged = true;
+                break;
+            }
+        }
+        Assert.True(leftChanged);
+    }
+
+    [Fact]
+    public void GetBandFrequency_AfterSetBandFrequency_ReturnsNewFrequency()
+    {
+        var source = new ConstantSampleProvider(0.5f, 1024);
+        var eq = new EqualizerSampleProvider(source, TwoBands);
+
+        eq.SetBandFrequency(0, 450f);
+
+        Assert.Equal(450f, eq.GetBandFrequency(0));
     }
 
     [Fact]

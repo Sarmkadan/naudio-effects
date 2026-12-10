@@ -12,7 +12,7 @@ namespace NAudioEffects;
 /// </summary>
 public class EqualizerSampleProvider : EffectSampleProviderBase
 {
-    private readonly BiQuadFilter[] _filters;
+    private readonly BiQuadFilter[,] _filters;
     private readonly EqualizerBand[] _bands;
 
     // When any band changes we defer rebuilding the BiQuadFilter objects until the next Read.
@@ -49,7 +49,8 @@ public class EqualizerSampleProvider : EffectSampleProviderBase
         ValidateBands(bands, source.WaveFormat.SampleRate);
 
         _bands = bands.ToArray();
-        _filters = new BiQuadFilter[_bands.Length];
+        // Filter state is kept per channel so that interleaved channels do not share delay memory.
+        _filters = new BiQuadFilter[source.WaveFormat.Channels, _bands.Length];
     }
 
     /// <summary>
@@ -110,14 +111,14 @@ public class EqualizerSampleProvider : EffectSampleProviderBase
     }
 
     /// <summary>
-    /// Gets the default center frequency for a specific band, as used by the band-count constructor.
+    /// Gets the center frequency for a specific band.
     /// </summary>
     /// <param name="band">The band index (0-based).</param>
-    /// <returns>The default center frequency in Hz.</returns>
+    /// <returns>The center frequency in Hz, as last set by the constructor, <see cref="SetBandFrequency"/> or <see cref="UpdateBand"/>.</returns>
     public float GetBandFrequency(int band)
     {
         CheckBandIndex(band);
-        return DefaultBandFrequency(band, BandCount);
+        return _bands[band].Frequency;
     }
 
     private void CheckBandIndex(int band)
@@ -191,6 +192,7 @@ public class EqualizerSampleProvider : EffectSampleProviderBase
     private void UpdateAllFilters(CancellationToken cancellationToken)
     {
         int sampleRate = WaveFormat.SampleRate;
+        int channels = WaveFormat.Channels;
 
         // Clear the flag before reading the bands. If UpdateBand runs while we rebuild, it sets the flag
         // again and the change is applied on the next pass instead of being lost.
@@ -203,12 +205,15 @@ public class EqualizerSampleProvider : EffectSampleProviderBase
                 cancellationToken.ThrowIfCancellationRequested();
                 EqualizerBand band = _bands[i];
 
-                _filters[i] = band.FilterType switch
+                for (int c = 0; c < channels; c++)
                 {
-                    EqualizerFilterType.LowShelf => BiQuadFilter.LowShelf(sampleRate, band.Frequency, band.Q, band.GainDb),
-                    EqualizerFilterType.HighShelf => BiQuadFilter.HighShelf(sampleRate, band.Frequency, band.Q, band.GainDb),
-                    _ => BiQuadFilter.PeakingEQ(sampleRate, band.Frequency, band.Q, band.GainDb)
-                };
+                    _filters[c, i] = band.FilterType switch
+                    {
+                        EqualizerFilterType.LowShelf => BiQuadFilter.LowShelf(sampleRate, band.Frequency, band.Q, band.GainDb),
+                        EqualizerFilterType.HighShelf => BiQuadFilter.HighShelf(sampleRate, band.Frequency, band.Q, band.GainDb),
+                        _ => BiQuadFilter.PeakingEQ(sampleRate, band.Frequency, band.Q, band.GainDb)
+                    };
+                }
             }
         }
         catch
@@ -231,18 +236,19 @@ public class EqualizerSampleProvider : EffectSampleProviderBase
         }
 
         // Cache the filter array locally to avoid repeated field accesses inside the inner loop.
-        BiQuadFilter[] filters = _filters;
+        BiQuadFilter[,] filters = _filters;
+        int channels = WaveFormat.Channels;
 
-        // Apply each filter in sequence to every sample.
-        // The loop works on interleaved audio (multiple channels) because the effect is
-        // channel‑agnostic – each sample is processed independently.
+        // The buffer is interleaved. Each sample goes through the filter chain of its own channel,
+        // so the delay state of one channel never sees samples from another.
         for (int n = 0; n < count; n++)
         {
             float sample = buffer[offset + n];
+            int channel = n % channels;
 
             for (int band = 0; band < _bands.Length; band++)
             {
-                sample = filters[band].Transform(sample);
+                sample = filters[channel, band].Transform(sample);
             }
 
             buffer[offset + n] = sample;
