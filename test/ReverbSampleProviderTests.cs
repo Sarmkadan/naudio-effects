@@ -228,5 +228,105 @@ namespace NAudioEffects.Tests
             Assert.Equal(0.67f, reverb.DryLevel); // Default dry level unchanged
             Assert.Equal(0.2f, reverb.PreDelaySeconds);
         }
+
+        private static float[] RunReverb(float[] samples, int channels)
+        {
+            var source = new FiniteSampleProvider(samples, chunkSize: samples.Length, channels: channels);
+            var reverb = new ReverbSampleProvider(source) { WetLevel = 0.5f, DryLevel = 0.5f };
+            var output = new float[samples.Length];
+            reverb.Read(output, 0, output.Length);
+            return output;
+        }
+
+        [Fact]
+        public void Read_StereoWithSilentRight_KeepsRightChannelExactlyZero()
+        {
+            const int frames = 4410;
+            var samples = new float[frames * 2];
+            samples[0] = 1.0f; // Impulse on the left channel only
+
+            var output = RunReverb(samples, channels: 2);
+
+            for (int f = 0; f < frames; f++)
+            {
+                Assert.Equal(0.0f, output[(f * 2) + 1]);
+            }
+
+            // Sanity check: the left channel really is processed (reverb tail after the comb delays)
+            float leftTailPeak = 0.0f;
+            for (int f = 1200; f < frames; f++)
+            {
+                leftTailPeak = Math.Max(leftTailPeak, Math.Abs(output[f * 2]));
+            }
+            Assert.True(leftTailPeak > 0.0f);
+        }
+
+        [Fact]
+        public void Read_MonoImpulse_ProducesReverbTail()
+        {
+            const int frames = 4410;
+            var samples = new float[frames];
+            samples[0] = 1.0f;
+
+            var output = RunReverb(samples, channels: 1);
+
+            float tailPeak = 0.0f;
+            for (int f = 1200; f < frames; f++)
+            {
+                tailPeak = Math.Max(tailPeak, Math.Abs(output[f]));
+            }
+            Assert.True(tailPeak > 0.0f);
+        }
+
+        [Fact]
+        public void Read_Mono_MatchesLeftChannelOfStereoWithSilentRight()
+        {
+            const int frames = 4410;
+            var mono = new float[frames];
+            mono[0] = 1.0f;
+            mono[500] = -0.5f;
+
+            var stereo = new float[frames * 2];
+            for (int f = 0; f < frames; f++)
+            {
+                stereo[f * 2] = mono[f];
+            }
+
+            var monoOutput = RunReverb(mono, channels: 1);
+            var stereoOutput = RunReverb(stereo, channels: 2);
+
+            for (int f = 0; f < frames; f++)
+            {
+                Assert.Equal(monoOutput[f], stereoOutput[f * 2]);
+            }
+        }
+
+        [Fact]
+        public void Read_ReturnsSourceCount_AndWritesOnlyRequestedRange()
+        {
+            const int offset = 100;
+            const int count = 300;
+            const float sentinel = -2.0f;
+
+            var samples = new float[2000];
+            Array.Fill(samples, 0.25f);
+            var source = new FiniteSampleProvider(samples, chunkSize: count, channels: 2);
+            var reverb = new ReverbSampleProvider(source);
+
+            var buffer = new float[offset + count + 100];
+            Array.Fill(buffer, sentinel);
+
+            int read = reverb.Read(buffer, offset, count);
+
+            Assert.Equal(count, read);
+            for (int i = 0; i < offset; i++)
+            {
+                Assert.Equal(sentinel, buffer[i]);
+            }
+            for (int i = offset + read; i < buffer.Length; i++)
+            {
+                Assert.Equal(sentinel, buffer[i]);
+            }
+        }
     }
 }

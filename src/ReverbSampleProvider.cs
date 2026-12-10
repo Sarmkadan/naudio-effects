@@ -23,12 +23,16 @@ namespace NAudioEffects
         // Feedback values below this magnitude are flushed to zero (float subnormals start near 1.2e-38)
         private const float DenormalThreshold = 1e-30f;
 
-        private readonly float[][] _combBuffers;  // One per comb filter per channel
-        private readonly float[][] _allpassBuffers; // One per allpass filter per channel
+        private readonly float[][][] _combBuffers;  // [channel][comb filter]
+        private readonly float[][][] _allpassBuffers; // [channel][allpass filter]
         private readonly int[] _combDelayLengths;
         private readonly int[] _allpassDelayLengths;
-        private readonly int[] _combIndices;      // Current write position for each comb
-        private readonly int[] _allpassIndices;    // Current write position for each allpass
+        private readonly int[][] _combIndices;      // [channel][current write position of each comb]
+        private readonly int[][] _allpassIndices;    // [channel][current write position of each allpass]
+
+        // Per-block scratch buffers (one entry per frame), reused across calls
+        private float[] _combOut = Array.Empty<float>();
+        private float[] _delayedInput = Array.Empty<float>();
 
         // Pre-delay buffers (one per channel)
         private readonly float[][] _preDelayBuffers;
@@ -102,32 +106,41 @@ namespace NAudioEffects
 
             int channels = WaveFormat.Channels;
 
-            // Comb filters
-            _combBuffers = new float[CombDelays.Length][];
+            // Comb filter delay lengths (shared by all channels)
             _combDelayLengths = new int[CombDelays.Length];
-            _combIndices = new int[CombDelays.Length];
-
             for (int i = 0; i < CombDelays.Length; i++)
             {
-                int scaledDelay = Math.Max(1, (int)Math.Round(CombDelays[i] * sampleRateScale));
-
-                _combDelayLengths[i] = scaledDelay;
-                _combBuffers[i] = new float[scaledDelay];
-                _combIndices[i] = 0;
+                _combDelayLengths[i] = Math.Max(1, (int)Math.Round(CombDelays[i] * sampleRateScale));
             }
 
-            // Allpass filters
-            _allpassBuffers = new float[AllpassDelays.Length][];
+            // Allpass filter delay lengths (shared by all channels)
             _allpassDelayLengths = new int[AllpassDelays.Length];
-            _allpassIndices = new int[AllpassDelays.Length];
-
             for (int i = 0; i < AllpassDelays.Length; i++)
             {
-                int scaledDelay = Math.Max(1, (int)Math.Round(AllpassDelays[i] * sampleRateScale));
+                _allpassDelayLengths[i] = Math.Max(1, (int)Math.Round(AllpassDelays[i] * sampleRateScale));
+            }
 
-                _allpassDelayLengths[i] = scaledDelay;
-                _allpassBuffers[i] = new float[scaledDelay];
-                _allpassIndices[i] = 0;
+            // Comb and allpass state is independent per channel so channels do not bleed into each other
+            _combBuffers = new float[channels][][];
+            _combIndices = new int[channels][];
+            _allpassBuffers = new float[channels][][];
+            _allpassIndices = new int[channels][];
+
+            for (int ch = 0; ch < channels; ch++)
+            {
+                _combBuffers[ch] = new float[CombDelays.Length][];
+                _combIndices[ch] = new int[CombDelays.Length];
+                for (int i = 0; i < CombDelays.Length; i++)
+                {
+                    _combBuffers[ch][i] = new float[_combDelayLengths[i]];
+                }
+
+                _allpassBuffers[ch] = new float[AllpassDelays.Length][];
+                _allpassIndices[ch] = new int[AllpassDelays.Length];
+                for (int i = 0; i < AllpassDelays.Length; i++)
+                {
+                    _allpassBuffers[ch][i] = new float[_allpassDelayLengths[i]];
+                }
             }
 
             // Pre-delay buffers (one per channel)
@@ -161,11 +174,22 @@ namespace NAudioEffects
         protected override void ProcessBlock(float[] buffer, int offset, int samplesRead)
         {
             int channels = WaveFormat.Channels;
+            int frames = samplesRead / channels;
+            if (frames == 0)
+            {
+                return;
+            }
+
+            if (_combOut.Length < frames)
+            {
+                _combOut = new float[frames];
+                _delayedInput = new float[frames];
+            }
 
             // Process each channel separately
             for (int ch = 0; ch < channels; ch++)
             {
-                ProcessChannel(buffer, offset, samplesRead, ch);
+                ProcessChannel(buffer, offset, frames, channels, ch);
             }
         }
 
@@ -181,16 +205,17 @@ namespace NAudioEffects
             return MathF.Abs(value) < DenormalThreshold ? 0.0f : value;
         }
 
-        private void ProcessChannel(float[] buffer, int offset, int samplesRead, int channelIndex)
+        private void ProcessChannel(float[] buffer, int offset, int frames, int channels, int channelIndex)
         {
-            float[] combOut = new float[samplesRead];
+            float[] combOut = _combOut;
+            float[] delayedInput = _delayedInput;
+            Array.Clear(combOut, 0, frames);
 
             // Apply pre-delay: delay the input for the wet path
-            float[] delayedInput = new float[samplesRead];
-            for (int s = 0; s < samplesRead; s++)
+            for (int s = 0; s < frames; s++)
             {
-                int sampleIndex = offset + s;
-                float input = buffer[sampleIndex + channelIndex];
+                int sampleIndex = offset + (s * channels) + channelIndex;
+                float input = buffer[sampleIndex];
 
                 // Write to pre-delay buffer
                 _preDelayBuffers[channelIndex][_preDelayIndices[channelIndex]] = input;
@@ -204,16 +229,17 @@ namespace NAudioEffects
             }
 
             // Apply 4 parallel comb filters (using delayed input)
-            for (int i = 0; i < _combBuffers.Length; i++)
+            float[][] combBuffers = _combBuffers[channelIndex];
+            int[] combIndices = _combIndices[channelIndex];
+            for (int i = 0; i < combBuffers.Length; i++)
             {
-                float[] combBuffer = _combBuffers[i];
-                int combIndex = _combIndices[i];
+                float[] combBuffer = combBuffers[i];
+                int combIndex = combIndices[i];
                 float feedback = 0.5f + 0.4f * RoomSize;
                 float dampingFactor = 1.0f - 0.8f * Damping;
 
-                for (int s = 0; s < samplesRead; s++)
+                for (int s = 0; s < frames; s++)
                 {
-                    int sampleIndex = offset + s;
                     int readIndex = (combIndex - _combDelayLengths[i] + combBuffer.Length) % combBuffer.Length;
 
                     // Read from circular buffer
@@ -229,19 +255,20 @@ namespace NAudioEffects
                     combIndex = (combIndex + 1) % combBuffer.Length;
                 }
 
-                _combIndices[i] = combIndex;
+                combIndices[i] = combIndex;
             }
 
             // Apply 2 serial allpass filters
             float[] allpassIn = combOut;
-            for (int i = 0; i < _allpassBuffers.Length; i++)
+            float[][] allpassBuffers = _allpassBuffers[channelIndex];
+            int[] allpassIndices = _allpassIndices[channelIndex];
+            for (int i = 0; i < allpassBuffers.Length; i++)
             {
-                float[] allpassBuffer = _allpassBuffers[i];
-                int allpassIndex = _allpassIndices[i];
+                float[] allpassBuffer = allpassBuffers[i];
+                int allpassIndex = allpassIndices[i];
 
-                for (int s = 0; s < samplesRead; s++)
+                for (int s = 0; s < frames; s++)
                 {
-                    int sampleIndex = offset + s;
                     int readIndex = (allpassIndex - _allpassDelayLengths[i] + allpassBuffer.Length) % allpassBuffer.Length;
 
                     // Read from circular buffer
@@ -258,21 +285,20 @@ namespace NAudioEffects
                     allpassIndex = (allpassIndex + 1) % allpassBuffer.Length;
                 }
 
-                _allpassIndices[i] = allpassIndex;
+                allpassIndices[i] = allpassIndex;
             }
 
             // Mix dry and wet signals
             float wetGain = WetLevel;
             float dryGain = DryLevel;
 
-            for (int s = 0; s < samplesRead; s++)
+            for (int s = 0; s < frames; s++)
             {
-                int sampleIndex = offset + s;
-                float drySample = buffer[sampleIndex + channelIndex]; // Dry is undelayed
+                int sampleIndex = offset + (s * channels) + channelIndex;
+                float drySample = buffer[sampleIndex]; // Dry is undelayed
                 float wetSample = allpassIn[s];
 
-                // Apply to the appropriate channel
-                buffer[sampleIndex + channelIndex] = (drySample * dryGain) + (wetSample * wetGain);
+                buffer[sampleIndex] = (drySample * dryGain) + (wetSample * wetGain);
             }
         }
 
