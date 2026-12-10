@@ -9,173 +9,72 @@ using Xunit;
 
 namespace NAudioEffects.Tests
 {
-    public class EffectChainPresetsTests
+    public class EffectChainPresetsTests : IDisposable
     {
         private readonly ConstantSampleProvider _testSource;
+        private readonly string _presetsDir;
+        private readonly string _savedPresetsDir;
 
         public EffectChainPresetsTests()
         {
             _testSource = new ConstantSampleProvider(0.5f, 2);
+
+            // Presets must load from the embedded resources, so move any presets folder
+            // copied to the output directory out of the way for the duration of the test.
+            _presetsDir = Path.Combine(AppContext.BaseDirectory, "presets");
+            _savedPresetsDir = _presetsDir + ".saved-" + Guid.NewGuid().ToString("N");
+
+            if (Directory.Exists(_presetsDir))
+            {
+                Directory.Move(_presetsDir, _savedPresetsDir);
+            }
         }
 
-        [Fact]
-        public void VocalPolish_ThrowsPresetLoadException_WhenPresetFileMissing()
+        public void Dispose()
         {
-            // Arrange - temporarily rename the preset file
-            var presetPath = Path.Combine(AppContext.BaseDirectory, "presets", "VocalPolish.json");
-            var backupPath = presetPath + ".bak";
-
-            if (File.Exists(presetPath))
+            if (Directory.Exists(_presetsDir))
             {
-                File.Move(presetPath, backupPath);
+                Directory.Delete(_presetsDir, recursive: true);
             }
 
-            try
+            if (Directory.Exists(_savedPresetsDir))
             {
-                // Act & Assert
-                Assert.Throws<PresetLoadException>(() => EffectChainPresets.VocalPolish(_testSource));
-            }
-            finally
-            {
-                // Cleanup - restore the file
-                if (File.Exists(backupPath))
-                {
-                    if (File.Exists(presetPath))
-                    {
-                        File.Delete(presetPath);
-                    }
-                    File.Move(backupPath, presetPath);
-                }
+                Directory.Move(_savedPresetsDir, _presetsDir);
             }
         }
 
         [Fact]
         public void VocalPolish_ThrowsPresetLoadException_WhenPresetFileMalformed()
         {
-            // Arrange - temporarily corrupt the preset file
-            var presetPath = Path.Combine(AppContext.BaseDirectory, "presets", "VocalPolish.json");
-            var backupContent = File.ReadAllText(presetPath);
+            // Arrange - write a malformed override into the test's own presets folder
+            WriteOverride("VocalPolish.json", "{ invalid json }");
 
-            try
-            {
-                File.WriteAllText(presetPath, "{ invalid json }");
-
-                // Act & Assert
-                Assert.Throws<PresetLoadException>(() => EffectChainPresets.VocalPolish(_testSource));
-            }
-            finally
-            {
-                // Cleanup - restore the file
-                File.WriteAllText(presetPath, backupContent);
-            }
-        }
-
-        [Fact]
-        public void LoFi_ThrowsPresetLoadException_WhenPresetFileMissing()
-        {
-            // Arrange - temporarily rename the preset file
-            var presetPath = Path.Combine(AppContext.BaseDirectory, "presets", "LoFi.json");
-            var backupPath = presetPath + ".bak";
-
-            if (File.Exists(presetPath))
-            {
-                File.Move(presetPath, backupPath);
-            }
-
-            try
-            {
-                // Act & Assert
-                Assert.Throws<PresetLoadException>(() => EffectChainPresets.LoFi(_testSource));
-            }
-            finally
-            {
-                // Cleanup - restore the file
-                if (File.Exists(backupPath))
-                {
-                    if (File.Exists(presetPath))
-                    {
-                        File.Delete(presetPath);
-                    }
-                    File.Move(backupPath, presetPath);
-                }
-            }
+            // Act & Assert
+            Assert.Throws<PresetLoadException>(() => EffectChainPresets.VocalPolish(_testSource));
         }
 
         [Fact]
         public void LoFi_ThrowsPresetLoadException_WhenPresetFileMalformed()
         {
-            // Arrange - temporarily corrupt the preset file
-            var presetPath = Path.Combine(AppContext.BaseDirectory, "presets", "LoFi.json");
-            var backupContent = File.ReadAllText(presetPath);
+            // Arrange - write a malformed override into the test's own presets folder
+            WriteOverride("LoFi.json", "{ invalid json }");
 
-            try
-            {
-                File.WriteAllText(presetPath, "{ invalid json }");
-
-                // Act & Assert
-                Assert.Throws<PresetLoadException>(() => EffectChainPresets.LoFi(_testSource));
-            }
-            finally
-            {
-                // Cleanup - restore the file
-                File.WriteAllText(presetPath, backupContent);
-            }
-        }
-
-        [Fact]
-        public void Podcast_ThrowsPresetLoadException_WhenPresetFileMissing()
-        {
-            // Arrange - temporarily rename the preset file
-            var presetPath = Path.Combine(AppContext.BaseDirectory, "presets", "Podcast.json");
-            var backupPath = presetPath + ".bak";
-
-            if (File.Exists(presetPath))
-            {
-                File.Move(presetPath, backupPath);
-            }
-
-            try
-            {
-                // Act & Assert
-                Assert.Throws<PresetLoadException>(() => EffectChainPresets.Podcast(_testSource));
-            }
-            finally
-            {
-                // Cleanup - restore the file
-                if (File.Exists(backupPath))
-                {
-                    if (File.Exists(presetPath))
-                    {
-                        File.Delete(presetPath);
-                    }
-                    File.Move(backupPath, presetPath);
-                }
-            }
+            // Act & Assert
+            Assert.Throws<PresetLoadException>(() => EffectChainPresets.LoFi(_testSource));
         }
 
         [Fact]
         public void Podcast_ThrowsPresetLoadException_WhenPresetFileMalformed()
         {
-            // Arrange - temporarily corrupt the preset file
-            var presetPath = Path.Combine(AppContext.BaseDirectory, "presets", "Podcast.json");
-            var backupContent = File.ReadAllText(presetPath);
+            // Arrange - write a malformed override into the test's own presets folder
+            WriteOverride("Podcast.json", "{ invalid json }");
 
-            try
-            {
-                File.WriteAllText(presetPath, "{ invalid json }");
-
-                // Act & Assert
-                Assert.Throws<PresetLoadException>(() => EffectChainPresets.Podcast(_testSource));
-            }
-            finally
-            {
-                // Cleanup - restore the file
-                File.WriteAllText(presetPath, backupContent);
-            }
+            // Act & Assert
+            Assert.Throws<PresetLoadException>(() => EffectChainPresets.Podcast(_testSource));
         }
 
         [Fact]
-        public void VocalPolish_ReturnsNotNull_WhenPresetFileExists()
+        public void VocalPolish_ReturnsNotNull_WhenOutputPresetsFolderAbsent()
         {
             // Act
             var result = EffectChainPresets.VocalPolish(_testSource);
@@ -185,7 +84,7 @@ namespace NAudioEffects.Tests
         }
 
         [Fact]
-        public void LoFi_ReturnsNotNull_WhenPresetFileExists()
+        public void LoFi_ReturnsNotNull_WhenOutputPresetsFolderAbsent()
         {
             // Act
             var result = EffectChainPresets.LoFi(_testSource);
@@ -195,7 +94,7 @@ namespace NAudioEffects.Tests
         }
 
         [Fact]
-        public void Podcast_ReturnsNotNull_WhenPresetFileExists()
+        public void Podcast_ReturnsNotNull_WhenOutputPresetsFolderAbsent()
         {
             // Act
             var result = EffectChainPresets.Podcast(_testSource);
@@ -223,26 +122,16 @@ namespace NAudioEffects.Tests
         [Fact]
         public void VocalPolish_LogsException_WhenLoadFails()
         {
-            var presetPath = Path.Combine(AppContext.BaseDirectory, "presets", "VocalPolish.json");
-            var backupContent = File.ReadAllText(presetPath);
+            WriteOverride("VocalPolish.json", "{ invalid json }");
             var logger = new FakeLogger<EffectChainPresets>();
             var presets = new EffectChainPresets(logger);
 
-            try
-            {
-                File.WriteAllText(presetPath, "{ invalid json }");
+            var exception = Assert.Throws<PresetLoadException>(() => presets.VocalPolish(_testSource));
 
-                var exception = Assert.Throws<PresetLoadException>(() => presets.VocalPolish(_testSource));
-
-                var entry = Assert.Single(logger.Entries);
-                Assert.Equal(LogLevel.Error, entry.Level);
-                Assert.Equal("VocalPolish", entry.State["PresetName"]);
-                Assert.Same(exception, entry.Exception);
-            }
-            finally
-            {
-                File.WriteAllText(presetPath, backupContent);
-            }
+            var entry = Assert.Single(logger.Entries);
+            Assert.Equal(LogLevel.Error, entry.Level);
+            Assert.Equal("VocalPolish", entry.State["PresetName"]);
+            Assert.Same(exception, entry.Exception);
         }
 
         [Fact]
@@ -264,6 +153,12 @@ namespace NAudioEffects.Tests
         {
             // Act & Assert
             Assert.Throws<ArgumentNullException>(() => EffectChainPresets.Podcast(null));
+        }
+
+        private void WriteOverride(string fileName, string content)
+        {
+            Directory.CreateDirectory(_presetsDir);
+            File.WriteAllText(Path.Combine(_presetsDir, fileName), content);
         }
 
         // Simple test stub for ISampleProvider

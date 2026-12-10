@@ -49,6 +49,8 @@ namespace NAudioEffects
                 new EventId(2, nameof(PresetLoadFailed)),
                 "Failed to load preset {PresetName}.");
 
+        private const string PresetResourcePrefix = "NAudioEffects.presets.";
+
         private readonly ILogger<EffectChainPresets> _logger;
 
         /// <summary>
@@ -226,16 +228,9 @@ namespace NAudioEffects
 
         private static TPreset LoadPreset<TPreset>(string presetName) where TPreset : class
         {
-            var jsonFilePath = Path.Combine(AppContext.BaseDirectory, "presets", $"{presetName}.json");
-
-            if (!File.Exists(jsonFilePath))
-            {
-                throw new FileNotFoundException($"Preset file not found: {jsonFilePath}", jsonFilePath);
-            }
-
             try
             {
-                var json = File.ReadAllText(jsonFilePath);
+                var json = ReadPresetJson(presetName);
                 var options = new JsonSerializerOptions
                 {
                     PropertyNameCaseInsensitive = true
@@ -251,6 +246,27 @@ namespace NAudioEffects
             {
                 throw new PresetLoadException(presetName, ex);
             }
+        }
+
+        /// <summary>
+        /// Reads the JSON text of a preset. A file named <c>presets/&lt;name&gt;.json</c> next to the
+        /// application base directory takes precedence, so consumers can override a built-in preset;
+        /// otherwise the copy embedded in this assembly is used.
+        /// </summary>
+        private static string ReadPresetJson(string presetName)
+        {
+            var overridePath = Path.Combine(AppContext.BaseDirectory, "presets", $"{presetName}.json");
+
+            if (File.Exists(overridePath))
+            {
+                return File.ReadAllText(overridePath);
+            }
+
+            var resourceName = $"{PresetResourcePrefix}{presetName}.json";
+            using var stream = typeof(EffectChainPresets).Assembly.GetManifestResourceStream(resourceName)
+                ?? throw new FileNotFoundException($"Preset resource not found: {resourceName}", resourceName);
+            using var reader = new StreamReader(stream);
+            return reader.ReadToEnd();
         }
 
         #endregion

@@ -43,5 +43,6 @@
     <None Update="presets\*.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <EmbeddedResource Include="presets\*.json" LogicalName="NAudioEffects.presets.%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>
