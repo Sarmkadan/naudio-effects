@@ -256,5 +256,61 @@ namespace NAudioEffects.Tests
             // Assert
             await Assert.ThrowsAsync<OperationCanceledException>(() => task);
         }
+
+        [Fact]
+        public void Read_WithCancellationTokenOnFiniteSource_ReturnsSamplesActuallyRead()
+        {
+            // Arrange
+            var source = new ImpulseSampleProvider(new float[1000], new WaveFormat(44100, 1));
+            var delay = new DelaySampleProvider(source);
+            float[] buffer = new float[2000];
+
+            // Act
+            int read = delay.Read(buffer, 0, buffer.Length, CancellationToken.None);
+
+            // Assert
+            Assert.Equal(1000, read);
+        }
+
+        [Fact]
+        public void Read_WithSixChannelsInChunks_MatchesSingleRead()
+        {
+            // Arrange
+            // 256 is not a multiple of 6, so chunked reads start blocks mid-frame.
+            var format = new WaveFormat(48000, 6);
+            int sampleCount = 6 * 1000;
+            float[] data = new float[sampleCount];
+            for (int i = 0; i < sampleCount; i++)
+            {
+                data[i] = (float)Math.Sin(i * 0.01);
+            }
+
+            var chunked = new DelaySampleProvider(new ImpulseSampleProvider(data, format), maxDelayMs: 100f)
+            {
+                DelayMs = 5f,
+                Feedback = 0.5f,
+                Mix = 0.5f
+            };
+            var single = new DelaySampleProvider(new ImpulseSampleProvider(data, format), maxDelayMs: 100f)
+            {
+                DelayMs = 5f,
+                Feedback = 0.5f,
+                Mix = 0.5f
+            };
+            float[] chunkedOutput = new float[sampleCount];
+            float[] singleOutput = new float[sampleCount];
+
+            // Act
+            int chunkedRead = chunked.Read(chunkedOutput, 0, sampleCount, CancellationToken.None);
+            int singleRead = single.Read(singleOutput, 0, sampleCount);
+
+            // Assert
+            Assert.Equal(sampleCount, chunkedRead);
+            Assert.Equal(sampleCount, singleRead);
+            for (int i = 0; i < sampleCount; i++)
+            {
+                Assert.Equal(singleOutput[i], chunkedOutput[i], 5);
+            }
+        }
     }
 }

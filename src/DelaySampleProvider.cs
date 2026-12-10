@@ -21,6 +21,8 @@ namespace NAudioEffects
         private readonly int[] _masks;
         private readonly float _maxDelayMs;
         private readonly float _samplesPerMillisecond;
+        // Channel of the next interleaved sample. Kept across calls so blocks need not start on a frame boundary.
+        private int _nextChannel;
         private float _delayMs;
         private float _feedback = DefaultFeedback;
         private float _mix = DefaultMix;
@@ -167,9 +169,9 @@ namespace NAudioEffects
             int delaySamples = Math.Min(
                 (int)Math.Round(_delayMs * _samplesPerMillisecond),
                 _delayLines[0].Length - 1);
+            int channel = _nextChannel;
             for (int sample = 0; sample < samplesRead; sample++)
             {
-                int channel = sample % channels;
                 float[] delayLine = _delayLines[channel];
                 int writePosition = _writePositions[channel];
                 float input = buffer[offset + sample];
@@ -188,7 +190,14 @@ namespace NAudioEffects
                 delayLine[writePosition & _masks[channel]] = input + (delayed * _feedback);
                 _writePositions[channel] = (writePosition + 1) & _masks[channel];
                 buffer[offset + sample] = MixWetDry(input, delayed, _mix);
+
+                channel++;
+                if (channel == channels)
+                {
+                    channel = 0;
+                }
             }
+            _nextChannel = channel;
         }
 
         /// <summary>
@@ -199,7 +208,10 @@ namespace NAudioEffects
         /// <param name="offset">The zero-based index in <paramref name="buffer"/> at which writing begins.</param>
         /// <param name="count">The number of interleaved samples to read.</param>
         /// <param name="cancellationToken">The token used to cancel the read operation.</param>
-        /// <returns><paramref name="count"/> after all requested samples have been processed.</returns>
+        /// <returns>
+        /// The number of samples actually read, which is less than <paramref name="count"/> only when
+        /// the source ends before the requested count is reached.
+        /// </returns>
         /// <exception cref="OperationCanceledException">
         /// Cancellation was requested through <paramref name="cancellationToken"/>.
         /// </exception>
@@ -211,10 +223,14 @@ namespace NAudioEffects
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 int blockSizeToProcess = Math.Min(blockSize, count - processed);
-                base.Read(buffer, offset + processed, blockSizeToProcess);
-                processed += blockSizeToProcess;
+                int samplesRead = base.Read(buffer, offset + processed, blockSizeToProcess);
+                if (samplesRead == 0)
+                {
+                    break;
+                }
+                processed += samplesRead;
             }
-            return count;
+            return processed;
         }
     }
 }
