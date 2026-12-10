@@ -23,6 +23,8 @@ namespace NAudioEffects
         
         private long currentSilenceStartSample = -1;
         private long totalSamplesProcessed = 0;
+        private float partialFrameMax = 0f;
+        private int partialFrameSamples = 0;
 
         /// <summary>
         /// Creates a new silence detector
@@ -31,8 +33,17 @@ namespace NAudioEffects
         /// <param name="channels">Number of audio channels</param>
         /// <param name="thresholdDb">Threshold in dB below which audio is considered silent (-50dB default)</param>
         /// <param name="minDurationSeconds">Minimum duration in seconds for a silence region to be reported (0.5s default)</param>
+        /// <exception cref="ArgumentOutOfRangeException">
+        /// Thrown when <paramref name="sampleRate"/> or <paramref name="channels"/> is not positive, when
+        /// <paramref name="thresholdDb"/> is not finite, or when <paramref name="minDurationSeconds"/> is negative or not finite.
+        /// </exception>
         public SilenceDetector(int sampleRate, int channels, float thresholdDb = -50f, double minDurationSeconds = 0.5)
         {
+            if (sampleRate <= 0) throw new ArgumentOutOfRangeException(nameof(sampleRate), "Sample rate must be greater than zero.");
+            if (channels <= 0) throw new ArgumentOutOfRangeException(nameof(channels), "Channel count must be greater than zero.");
+            if (!float.IsFinite(thresholdDb)) throw new ArgumentOutOfRangeException(nameof(thresholdDb), "Threshold must be a finite number.");
+            if (!double.IsFinite(minDurationSeconds) || minDurationSeconds < 0) throw new ArgumentOutOfRangeException(nameof(minDurationSeconds), "Minimum duration must be a finite, non-negative number.");
+
             this.sampleRate = sampleRate;
             this.channels = channels;
             this.thresholdDb = thresholdDb;
@@ -45,7 +56,11 @@ namespace NAudioEffects
         /// </summary>
         /// <param name="buffer">Audio samples buffer</param>
         /// <param name="offset">Offset in buffer to start processing</param>
-        /// <param name="count">Number of samples to process</param>
+        /// <param name="count">Number of samples to process; only <c>buffer[offset]</c> to <c>buffer[offset + count - 1]</c> are read</param>
+        /// <remarks>
+        /// A frame is <c>channels</c> consecutive samples. If <paramref name="count"/> does not end on a frame boundary,
+        /// the trailing partial frame is held and completed by the next call.
+        /// </remarks>
         public void Process(float[] buffer, int offset, int count)
         {
             if (buffer == null) throw new ArgumentNullException(nameof(buffer));
@@ -53,63 +68,72 @@ namespace NAudioEffects
             if (count < 0) throw new ArgumentOutOfRangeException(nameof(count));
             if (offset + count > buffer.Length) throw new ArgumentException("Offset and count exceed buffer length");
 
-            for (int i = 0; i < count; i += channels)
+            for (int i = 0; i < count; i++)
             {
-                float maxSample = 0f;
-                for (int c = 0; c < channels; c++)
-                {
-                    float sample = Math.Abs(buffer[offset + i + c]);
-                    if (sample > maxSample) maxSample = sample;
-                }
+                float sample = Math.Abs(buffer[offset + i]);
+                if (sample > partialFrameMax) partialFrameMax = sample;
+                partialFrameSamples++;
 
-                bool isSilent = 20 * Math.Log10(maxSample + 1e-9f) < thresholdDb;
-
-                if (isSilent)
+                if (partialFrameSamples == channels)
                 {
-                    if (currentSilenceStartSample == -1)
-                    {
-                        currentSilenceStartSample = totalSamplesProcessed;
-                    }
+                    ProcessFrame(partialFrameMax);
+                    partialFrameMax = 0f;
+                    partialFrameSamples = 0;
                 }
-                else
-                {
-                    if (currentSilenceStartSample != -1)
-                    {
-                        long silenceEndSample = totalSamplesProcessed;
-                        long silenceDurationSamples = silenceEndSample - currentSilenceStartSample;
-                        
-                        if (silenceDurationSamples >= minSamples)
-                        {
-                            var start = TimeSpan.FromSeconds(currentSilenceStartSample / (double)sampleRate);
-                            var end = TimeSpan.FromSeconds(silenceEndSample / (double)sampleRate);
-                            regions.Add(new SilenceRegion(start, end));
-                        }
-                        
-                        currentSilenceStartSample = -1;
-                    }
-                }
-
-                totalSamplesProcessed++;
             }
         }
 
         /// <summary>
-        /// Finalizes processing and closes any open silence regions
+        /// Finalizes processing and closes any open silence regions. A silence region that runs to the end of the
+        /// stream is reported if it meets the minimum duration. Calling this again has no effect.
         /// </summary>
         public void Complete()
         {
-            if (currentSilenceStartSample != -1)
+            if (currentSilenceStartSample == -1) return;
+
+            long silenceEndSample = totalSamplesProcessed;
+            long silenceDurationSamples = silenceEndSample - currentSilenceStartSample;
+
+            if (silenceDurationSamples >= minSamples)
             {
-                long silenceEndSample = totalSamplesProcessed;
-                long silenceDurationSamples = silenceEndSample - currentSilenceStartSample;
-                
-                if (silenceDurationSamples >= minSamples)
+                var start = TimeSpan.FromSeconds(currentSilenceStartSample / (double)sampleRate);
+                var end = TimeSpan.FromSeconds(silenceEndSample / (double)sampleRate);
+                regions.Add(new SilenceRegion(start, end));
+            }
+
+            currentSilenceStartSample = -1;
+        }
+
+        private void ProcessFrame(float maxSample)
+        {
+            bool isSilent = 20 * Math.Log10(maxSample + 1e-9f) < thresholdDb;
+
+            if (isSilent)
+            {
+                if (currentSilenceStartSample == -1)
                 {
-                    var start = TimeSpan.FromSeconds(currentSilenceStartSample / (double)sampleRate);
-                    var end = TimeSpan.FromSeconds(silenceEndSample / (double)sampleRate);
-                    regions.Add(new SilenceRegion(start, end));
+                    currentSilenceStartSample = totalSamplesProcessed;
                 }
             }
+            else
+            {
+                if (currentSilenceStartSample != -1)
+                {
+                    long silenceEndSample = totalSamplesProcessed;
+                    long silenceDurationSamples = silenceEndSample - currentSilenceStartSample;
+
+                    if (silenceDurationSamples >= minSamples)
+                    {
+                        var start = TimeSpan.FromSeconds(currentSilenceStartSample / (double)sampleRate);
+                        var end = TimeSpan.FromSeconds(silenceEndSample / (double)sampleRate);
+                        regions.Add(new SilenceRegion(start, end));
+                    }
+
+                    currentSilenceStartSample = -1;
+                }
+            }
+
+            totalSamplesProcessed++;
         }
 
         /// <summary>
