@@ -268,6 +268,22 @@ namespace NAudioEffects.Tests
             // The gain should have changed from the initial value
             Assert.NotEqual(0f, processor.MidGainDb);
         }
+
+        [Fact]
+        public void Read_WithOddSampleCount_DoesNotThrowOrWritePastCount()
+        {
+            // Offset 1, count 5, buffer ends exactly at offset + count: a loop that touches
+            // index 6 (the second half of a partial frame) throws IndexOutOfRangeException.
+            const float sentinel = 0.9f;
+            var processor = CreateProcessor(midGainDb: 6, sideGainDb: 6);
+            var buffer = new float[6];
+            Array.Fill(buffer, sentinel);
+
+            int read = processor.Read(buffer, 1, 5);
+
+            Assert.Equal(5, read);
+            Assert.Equal(sentinel, buffer[0]);
+        }
     }
 
     /// <summary>

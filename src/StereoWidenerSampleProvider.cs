@@ -36,8 +36,8 @@ namespace NAudioEffects
 
         protected override void ProcessBlock(float[] buffer, int offset, int samplesRead)
         {
-            // Process in stereo pairs
-            for (int n = 0; n < samplesRead; n += 2)
+            // Process only whole stereo frames; a trailing partial frame is left untouched
+            for (int n = 0; n + 1 < samplesRead; n += 2)
             {
                 int sampleIndex = offset + n;
 

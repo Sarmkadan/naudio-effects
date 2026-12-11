@@ -125,8 +125,8 @@ namespace NAudioEffects
             if (_midUpdateInterval < 1) _midUpdateInterval = 1;
             if (_sideUpdateInterval < 1) _sideUpdateInterval = 1;
 
-            // Process in stereo pairs (2 channels)
-            for (int n = 0; n < samplesRead; n += 2)
+            // Process only whole stereo frames (2 channels); a trailing partial frame is left untouched
+            for (int n = 0; n + 1 < samplesRead; n += 2)
             {
                 int sampleIndex = offset + n;
 
